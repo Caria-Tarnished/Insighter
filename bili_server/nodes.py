@@ -36,6 +36,8 @@ class GraphNodes:
             "danmakus": _to_int(metadata.get("danmakus")),
             "favorites": _to_int(metadata.get("favorites")),
             "comments": _to_int(metadata.get("comments")),
+            "likes": _to_int(metadata.get("likes")),
+            "duration": str(metadata.get("duration") or ""),
             "tags": list(metadata.get("tags") or []),
             "published_at": str(metadata.get("published_at") or "未知"),
             "link": str(metadata.get("url") or ""),
@@ -121,28 +123,25 @@ class GraphNodes:
         return {"documents": documents, "input": question}
 
     def _generate_answer(self, question: str, documents, ranking_markdown: str | None) -> str:
+        """Return model-authored analysis text only.
+
+        ``ranking_markdown`` is used as grounding context for the model, but
+        is never echoed back in the return value: the ranking table itself is
+        rendered by the frontend directly from ``sources``, so ``generation``
+        stays text-only per the sources/generation split.
+        """
         context = self.build_context(documents)
         if ranking_markdown:
             context = f"本地已按播放量排序的榜单：\n{ranking_markdown}\n\n{context}"
 
         try:
-            answer = self.generate_chain.invoke({"context": context, "input": question})
+            return self.generate_chain.invoke({"context": context, "input": question})
         except Exception as exc:
-            print(f"\u6a21\u578b\u751f\u6210\u5931\u8d25\uff1a{exc}")
-            if ranking_markdown:
-                return (
-                    f"{ranking_markdown}\n\n"
-                    "> \u672c\u5730\u6a21\u578b\u6682\u65f6\u65e0\u6cd5\u751f\u6210\u5206\u6790\u3002"
-                    "B \u7ad9\u68c0\u7d22\u7ed3\u679c\u5df2\u4fdd\u7559\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u3002"
-                )
+            print(f"模型生成失败：{exc}")
             return (
-                "\u5df2\u5b8c\u6210 B \u7ad9\u68c0\u7d22\uff0c\u4f46\u672c\u5730\u6a21\u578b\u6682\u65f6\u65e0\u6cd5\u751f\u6210\u5206\u6790\u3002"
-                "\u68c0\u7d22\u7ed3\u679c\u548c\u6765\u6e90\u89c6\u9891\u5df2\u4fdd\u7559\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u3002"
+                "已完成 B 站检索，但本地模型暂时无法生成分析。"
+                "检索结果和来源视频已保留，请稍后重试。"
             )
-
-        if ranking_markdown:
-            return f"{ranking_markdown}\n\n## 分析与观察\n\n{answer}"
-        return answer
 
     def generate(self, state):
         print("---节点：生成响应---")
@@ -163,9 +162,10 @@ class GraphNodes:
         plan = build_query_plan(question)
         ranking_markdown = self.build_ranking_markdown(question, documents) if plan.wants_ranking else None
 
-        # 纯榜单请求直接使用结构化结果；榜单同时要求总结时，再调用模型补充分析。
+        # 纯榜单请求不调用模型，前端会直接基于 sources 渲染表格；
+        # 榜单同时要求总结时，把榜单作为上下文喂给模型，只返回文本分析。
         if ranking_markdown and not plan.wants_analysis:
-            generation = ranking_markdown
+            generation = "已生成播放量榜单，见下方表格。"
         else:
             generation = self._generate_answer(question, documents, ranking_markdown)
 

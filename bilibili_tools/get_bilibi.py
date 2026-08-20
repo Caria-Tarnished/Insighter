@@ -20,6 +20,8 @@ class VideoRecord(TypedDict):
     danmakus: int
     favorites: int
     comments: int
+    likes: int
+    duration: str
     tags: list[str]
     published_at: str
     published_ts: int
@@ -83,10 +85,19 @@ def _deduplicate(records: Iterable[VideoRecord]) -> list[VideoRecord]:
 
 
 def process_search_results(results: Iterable[dict[str, Any]], search_term: str = "") -> list[VideoRecord]:
-    """Normalize Bilibili search result blocks into one record per video."""
+    """Normalize Bilibili search result blocks into one record per video.
+
+    Only ``result_type == "video"`` blocks are processed. Other block types
+    (activity, bangumi, user, ...) share the same ``data``/``title`` shape
+    but are not videos and lack fields like ``play``/``pubdate``, so mixing
+    them in would silently produce fake zero-play records.
+    """
     records: list[VideoRecord] = []
 
     for result in results:
+        if result.get("result_type") != "video":
+            continue
+
         for item in result.get("data") or []:
             title = _clean_text(item.get("title"))
             if not title:
@@ -108,7 +119,9 @@ def process_search_results(results: Iterable[dict[str, Any]], search_term: str =
                     "plays": _to_count(item.get("play")),
                     "danmakus": _to_count(item.get("video_review")),
                     "favorites": _to_count(item.get("favorites")),
-                    "comments": _to_count(item.get("comment")),
+                    "comments": _to_count(item.get("review")),
+                    "likes": _to_count(item.get("like")),
+                    "duration": _clean_text(item.get("duration")),
                     "tags": tags,
                     "published_at": published_at,
                     "published_ts": published_ts,

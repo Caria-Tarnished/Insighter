@@ -33,6 +33,8 @@ class VideoSource(BaseModel):
     danmakus: int = 0
     favorites: int = 0
     comments: int = 0
+    likes: int = 0
+    duration: str = ""
     tags: list[str] = Field(default_factory=list)
     published_at: str = "未知"
     link: str = ""

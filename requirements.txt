@@ -11,3 +11,8 @@ bilibili-api-dev==16.2.0b1
 langserve==0.3.0
 zhipuai
 httpx-sse==0.4.0
+pandas==2.3.3
+uvicorn==0.52.1
+python-dotenv==1.2.2
+httpx==0.25.2
+plotly==6.0.1
