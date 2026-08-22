@@ -3,6 +3,7 @@ import html
 from collections import Counter
 from urllib.parse import urlparse
 
+import httpx
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -12,6 +13,39 @@ APP_NAME = "视频情报台"
 APP_SUBTITLE = "面向 B 站选题、热点、榜单与内容研究的个人分析工具"
 API_URL = os.getenv("VIDEO_INSIGHT_API_URL", "http://localhost:8001/video_insight_chat")
 MODEL_LABEL = os.getenv("model", "gemma3:4b")
+
+# The chat route lives under a langserve path; the rank endpoint is a plain
+# FastAPI route on the same backend, so derive its base URL from API_URL
+# rather than requiring a second env var.
+API_BASE_URL = API_URL.rsplit("/video_insight_chat", 1)[0]
+CATEGORY_RANK_URL = f"{API_BASE_URL}/category_rank"
+
+CATEGORY_LABELS: dict[str, str] = {
+    "technology": "科技",
+    "knowledge": "知识",
+    "game": "游戏",
+    "life": "生活",
+    "ent": "娱乐",
+    "douga": "动画",
+    "music": "音乐",
+    "dance": "舞蹈",
+    "sports": "体育",
+    "car": "汽车",
+    "food": "美食",
+    "animal": "动物圈",
+    "kichiku": "鬼畜",
+    "fashion": "时尚",
+    "cinephile": "影视",
+    "movie": "电影",
+    "tv": "电视剧",
+    "variety": "综艺",
+    "documentary": "纪录片",
+    "bangumi": "番剧",
+    "guochuang": "国创",
+}
+DEFAULT_WATCHED_CATEGORIES = ["technology", "knowledge", "game", "life", "ent"]
+RANK_DAY_OPTIONS = [(3, "最近 3 天"), (7, "最近 7 天"), (30, "最近 30 天")]
+DEFAULT_RANK_DAY = 7
 
 THEME_COLOR = "#e64946"
 THEME_COLOR_SEQUENCE = ["#e64946", "#ff8a3d", "#f2b134", "#5f6f84", "#122033"]
@@ -323,6 +357,75 @@ def inject_styles() -> None:
             line-height: 1.7;
         }
 
+        /* 分区卡片整体容器：固定高度、统一卡片边框与圆角 */
+        div[class*="st-key-rank_card_"] {
+            border: 1px solid rgba(18, 32, 51, 0.1);
+            border-radius: 12px;
+            background: #ffffff;
+            padding: 4px 6px;
+            margin-bottom: 8px;
+            height: 46px;
+            box-shadow: 0 1px 3px rgba(18, 32, 51, 0.04);
+            transition: all 0.2s ease;
+            overflow: hidden;
+        }
+
+        div[class*="st-key-rank_card_"]:hover {
+            border-color: rgba(230, 73, 70, 0.35);
+            box-shadow: 0 2px 6px rgba(230, 73, 70, 0.08);
+        }
+
+        /* 内部各列垂直居中与清除多余间隙 */
+        div[class*="st-key-rank_card_"] [data-testid="column"] {
+            padding: 0 !important;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* 左侧主分区名称按钮：占主体宽度，扁平无边框 */
+        div[class*="st-key-rank_card_"] [class*="st-key-view_"] button {
+            width: 100%;
+            height: 36px;
+            min-height: 36px;
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--text);
+            font-weight: 600;
+            font-size: 0.95rem;
+            padding: 0 2px;
+            transition: all 0.2s ease;
+            box-shadow: none;
+        }
+
+        div[class*="st-key-rank_card_"] [class*="st-key-view_"] button:hover {
+            background: rgba(230, 73, 70, 0.08);
+            color: var(--accent);
+        }
+
+        /* 右侧 × 移除按钮：小巧固定在右侧，悬浮变红 */
+        div[class*="st-key-rank_card_"] [class*="st-key-remove_"] button {
+            width: 100%;
+            height: 32px;
+            min-height: 32px;
+            padding: 0;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: #9aa5b5;
+            font-size: 1.1rem;
+            line-height: 1;
+            font-weight: 500;
+            transition: all 0.2s ease;
+            box-shadow: none;
+        }
+
+        div[class*="st-key-rank_card_"] [class*="st-key-remove_"] button:hover {
+            background: rgba(230, 73, 70, 0.15);
+            color: var(--accent);
+        }
+
         @media (max-width: 900px) {
             .signal-row {
                 grid-template-columns: 1fr;
@@ -503,6 +606,59 @@ def published_date_scatter_data(sources: list[dict]) -> pd.DataFrame:
     return df.dropna(subset=["published_at"]).reset_index(drop=True)
 
 
+def normalize_rank_videos(raw_videos: list | None) -> list[dict]:
+    """Normalize the /category_rank videos payload.
+
+    Field set intentionally differs from normalize_sources (no tags, adds
+    tname) — the two data sources are not interchangeable, so this stays a
+    separate function rather than a forced shared abstraction.
+    """
+    videos: list[dict] = []
+    for raw in raw_videos or []:
+        if not isinstance(raw, dict):
+            continue
+        videos.append(
+            {
+                "video_id": str(raw.get("video_id") or ""),
+                "title": str(raw.get("title") or "参考视频"),
+                "author": str(raw.get("author") or "未知作者"),
+                "tname": str(raw.get("tname") or "未分类"),
+                "plays": _to_int(raw.get("plays")),
+                "likes": _to_int(raw.get("likes")),
+                "published_at": str(raw.get("published_at") or "未知"),
+                "link": _safe_http_url(raw.get("link")),
+            }
+        )
+    return videos
+
+
+def build_rank_table(videos: list[dict]) -> pd.DataFrame:
+    rows = [
+        {
+            "排名": index,
+            "标题": video["title"],
+            "细分题材": video["tname"],
+            "作者": video["author"],
+            "播放量": video["plays"],
+            "点赞数": video["likes"],
+            "发布日期": video["published_at"],
+            "视频链接": video["link"] or None,
+        }
+        for index, video in enumerate(videos, start=1)
+    ]
+    return pd.DataFrame(
+        rows, columns=["排名", "标题", "细分题材", "作者", "播放量", "点赞数", "发布日期", "视频链接"]
+    )
+
+
+def subcategory_aggregation_chart_data(subcategories: list[dict], top_n: int = 12) -> pd.DataFrame:
+    """Sub-category (tname) totals for the "哪个题材最火" chart."""
+    df = pd.DataFrame(subcategories, columns=["tname", "video_count", "total_plays"])
+    if df.empty:
+        return df
+    return df.sort_values("total_plays", ascending=False).head(top_n).reset_index(drop=True)
+
+
 def _apply_chart_theme(fig, title: str):
     fig.update_layout(
         title=title,
@@ -605,6 +761,39 @@ def render_charts(sources: list[dict]) -> None:
                 color_discrete_sequence=[THEME_COLOR_SEQUENCE[1]],
             )
             st.plotly_chart(_apply_chart_theme(fig, "标签热度 Top 15"), use_container_width=True)
+
+
+def render_category_rank_result(result: dict) -> None:
+    videos = normalize_rank_videos(result.get("videos", []))
+    if not videos:
+        st.info("当前分区暂无可用的排行数据。")
+        return
+
+    st.dataframe(
+        build_rank_table(videos),
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "视频链接": st.column_config.LinkColumn("视频链接", display_text="打开链接"),
+            "播放量": st.column_config.NumberColumn("播放量", format="%d"),
+            "点赞数": st.column_config.NumberColumn("点赞数", format="%d"),
+        },
+    )
+
+    sub_df = subcategory_aggregation_chart_data(result.get("subcategories", []))
+    if sub_df.empty:
+        st.info("当前分区暂无细分题材统计。")
+        return
+
+    fig = px.bar(
+        sub_df.sort_values("total_plays"),
+        x="total_plays",
+        y="tname",
+        orientation="h",
+        labels={"total_plays": "总播放量", "tname": ""},
+        color_discrete_sequence=[THEME_COLOR],
+    )
+    st.plotly_chart(_apply_chart_theme(fig, "细分题材热度"), use_container_width=True)
 
 
 PREVIEW_CARD_LIMIT = 6
@@ -758,6 +947,116 @@ def main() -> None:
                     render_source_card(source)
     else:
         st.info("输入一个问题后，这里会显示整理后的中文分析结果。")
+
+    if "watched_categories" not in st.session_state:
+        st.session_state["watched_categories"] = list(DEFAULT_WATCHED_CATEGORIES)
+
+    if "rank_result" not in st.session_state:
+        st.session_state["rank_result"] = None
+
+    if "rank_error" not in st.session_state:
+        st.session_state["rank_error"] = None
+
+    if "active_rank_category" not in st.session_state:
+        st.session_state["active_rank_category"] = None
+
+    if "active_rank_day" not in st.session_state:
+        st.session_state["active_rank_day"] = None
+
+    if "rank_day_window" not in st.session_state:
+        st.session_state["rank_day_window"] = DEFAULT_RANK_DAY
+
+    st.markdown(
+        """
+        <div class="workspace-card">
+            <div class="section-kicker">分区排行</div>
+            <div class="section-title">看看这个分区最近火什么</div>
+            <p class="section-copy">不需要输入问题，点一张分区卡片直接查看热门视频和细分题材，数据来自 B 站热门视频流，不经过本地模型。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.radio(
+        "统计时间范围",
+        options=[value for value, _label in RANK_DAY_OPTIONS],
+        format_func=lambda value: dict(RANK_DAY_OPTIONS)[value],
+        horizontal=True,
+        key="rank_day_window",
+    )
+
+    watched = st.session_state["watched_categories"]
+    if not watched:
+        st.info("还没有关注的分区，从下面添加一个吧。")
+    else:
+        # 每行固定 5 列网格布局，确保无论卡片数量多少，卡片宽度与尺寸均保持统一固定
+        COLS_PER_ROW = 5
+        for row_start in range(0, len(watched), COLS_PER_ROW):
+            row_items = watched[row_start : row_start + COLS_PER_ROW]
+            row_cols = st.columns(COLS_PER_ROW)
+            for col_idx, category_key in enumerate(row_items):
+                with row_cols[col_idx]:
+                    with st.container(key=f"rank_card_{category_key}"):
+                        # 卡片内部分为主查看按钮（左侧）与取消关注按钮（右侧）
+                        btn_col, del_col = st.columns([0.76, 0.24], vertical_alignment="center")
+                        with btn_col:
+                            if st.button(
+                                CATEGORY_LABELS.get(category_key, category_key),
+                                key=f"view_{category_key}",
+                                use_container_width=True,
+                                help=f"点击查看 {CATEGORY_LABELS.get(category_key, category_key)} 分区排行榜",
+                            ):
+                                day_window = st.session_state["rank_day_window"]
+                                try:
+                                    with st.spinner("正在获取分区排行榜..."):
+                                        response = httpx.get(
+                                            CATEGORY_RANK_URL,
+                                            params={"category": category_key, "day": day_window},
+                                            timeout=15,
+                                        )
+                                        response.raise_for_status()
+                                    st.session_state["rank_result"] = response.json()
+                                    st.session_state["rank_error"] = None
+                                    st.session_state["active_rank_category"] = category_key
+                                    st.session_state["active_rank_day"] = day_window
+                                except Exception as exc:
+                                    st.session_state["rank_result"] = None
+                                    st.session_state["rank_error"] = f"获取排行榜失败：{exc}"
+
+                        with del_col:
+                            if st.button(
+                                "×",
+                                key=f"remove_{category_key}",
+                                use_container_width=True,
+                                help=f"取消关注 {CATEGORY_LABELS.get(category_key, category_key)}",
+                            ):
+                                st.session_state["watched_categories"] = [
+                                    key for key in watched if key != category_key
+                                ]
+                                st.rerun()
+
+    addable_categories = [key for key in CATEGORY_LABELS if key not in watched]
+    if addable_categories:
+        selected_to_add = st.multiselect(
+            "添加分区",
+            options=addable_categories,
+            format_func=lambda key: CATEGORY_LABELS.get(key, key),
+            key="category_add_select",
+        )
+        if selected_to_add and st.button("加入卡片", key="add_categories_button"):
+            st.session_state["watched_categories"] = watched + [
+                key for key in selected_to_add if key not in watched
+            ]
+            st.rerun()
+
+    if st.session_state["rank_error"]:
+        st.error(st.session_state["rank_error"])
+
+    if st.session_state["rank_result"]:
+        active_label = CATEGORY_LABELS.get(st.session_state["active_rank_category"], "")
+        active_day = st.session_state["active_rank_day"]
+        st.markdown(f"**当前查看：{active_label}（近 {active_day} 天）**")
+        render_category_rank_result(st.session_state["rank_result"])
 
 
 if __name__ == "__main__":

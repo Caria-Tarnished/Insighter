@@ -106,6 +106,36 @@ class ClientDataPrepTests(unittest.TestCase):
         table = client.build_ranking_table([{"title": "无链接视频", "author": "x", "plays": 1, "likes": 0, "published_at": "未知", "link": ""}])
         self.assertIsNone(table.iloc[0]["视频链接"])
 
+    def test_normalize_rank_videos_fills_defaults(self):
+        videos = client.normalize_rank_videos(
+            [{"video_id": "BV1", "title": "视频一", "plays": "1000", "tname": "数码"}]
+        )
+        self.assertEqual(len(videos), 1)
+        self.assertEqual(videos[0]["plays"], 1000)
+        self.assertEqual(videos[0]["tname"], "数码")
+        self.assertEqual(videos[0]["author"], "未知作者")
+
+    def test_build_rank_table_orders_and_labels_columns(self):
+        videos = [
+            {"title": "视频一", "tname": "数码", "author": "作者一", "plays": 100, "likes": 10, "published_at": "2026-08-01", "link": "https://x.com/1"},
+        ]
+        table = client.build_rank_table(videos)
+        self.assertEqual(
+            list(table.columns),
+            ["排名", "标题", "细分题材", "作者", "播放量", "点赞数", "发布日期", "视频链接"],
+        )
+
+    def test_subcategory_aggregation_chart_data_sorts_by_plays(self):
+        subcategories = [
+            {"tname": "数码", "video_count": 5, "total_plays": 100},
+            {"tname": "计算机技术", "video_count": 2, "total_plays": 900},
+        ]
+        df = client.subcategory_aggregation_chart_data(subcategories)
+        self.assertEqual(list(df["tname"]), ["计算机技术", "数码"])
+
+    def test_subcategory_aggregation_chart_data_empty(self):
+        self.assertTrue(client.subcategory_aggregation_chart_data([]).empty)
+
 
 if __name__ == "__main__":
     unittest.main()
