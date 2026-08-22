@@ -24,8 +24,8 @@ class DocumentLoader:
     """Fetch Bilibili videos and expose one structured Document per video."""
 
     def __init__(self) -> None:
-        self.max_pages = _read_int_setting("BILIBILI_MAX_PAGES", default=2, minimum=1, maximum=5)
-        self.result_limit = _read_int_setting("BILIBILI_RESULT_LIMIT", default=18, minimum=6, maximum=50)
+        self.max_pages = _read_int_setting("BILIBILI_MAX_PAGES", default=3, minimum=1, maximum=8)
+        self.result_limit = _read_int_setting("BILIBILI_RESULT_LIMIT", default=30, minimum=6, maximum=50)
 
     @staticmethod
     def _format_document_content(record: get_bilibi.VideoRecord) -> str:
